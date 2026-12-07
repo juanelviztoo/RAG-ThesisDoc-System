@@ -16,6 +16,7 @@ venv/
 
 # Data & artifacts (DO NOT COMMIT)
 data_raw/
+data_final/
 data_index/
 runs/
 runs_archive/
