@@ -8,7 +8,7 @@ import subprocess
 import sys
 import unittest
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -31,6 +31,7 @@ class MemoryBackend:
     def __init__(self, fault: str = ""):
         self.dimension: int | None = 2
         self.fault = fault
+        self.vector_hashes: dict[str, str] = {}
 
         self.rows: dict[str, list[Document]] = {s: [] for s in mi.STREAMS}
 
@@ -41,6 +42,9 @@ class MemoryBackend:
     ) -> None:
         if self.fault == "write":
             raise RuntimeError("Injected write failure")
+
+        for chunk in chunks:
+            self.vector_hashes[chunk.metadata["chunk_id"]] = mi.vector_digest([1.0, 0.0], 2)
 
         self.rows[stream].extend(
             Document(
@@ -148,7 +152,15 @@ class IngestionTests(unittest.TestCase):
     ) -> dict[str, Any]:
         return mi._run_build(
             target,
-            {"scope": "synthetic"},
+            {
+                "scope": "synthetic",
+                "collections": {
+                    "narasi": "synthetic_narasi",
+                    "sitasi": "synthetic_sitasi",
+                },
+                "doc_ids": sorted(self.contract.metadata),
+                "file_ids": sorted(f.file_id for f in self.contract.files),
+            },
             self.contract.files,
             self.contract.metadata,
             self.prepare,
@@ -909,6 +921,223 @@ else:
 
             print(result.stdout.strip())
 
+    def test_model_cache_fingerprint(self):
+        cache = self.repo / "model_cache"
+        revision = "a" * 40
+
+        snapshot = cache / ("models--" + mi.MODEL.replace("/", "--")) / "snapshots" / revision
+
+        snapshot.mkdir(parents=True)
+        (snapshot / "1_Pooling").mkdir()
+
+        names = (
+            "modules.json",
+            "config.json",
+            "tokenizer_config.json",
+            "tokenizer.json",
+            "model.safetensors",
+            "1_Pooling/config.json",
+        )
+
+        for name in names:
+            (snapshot / name).write_bytes(b"synthetic")
+
+        resolved, identity = mi.resolve_cached_model(cache, revision)
+
+        self.assertEqual(resolved, snapshot)
+        self.assertEqual(set(identity["files_sha256"]), set(names))
+
+        # Modify only the synthetic fixture.
+        (snapshot / "model.safetensors").write_bytes(b"different")
+
+        self.assertNotEqual(
+            mi.resolve_cached_model(cache, revision)[1],
+            identity,
+        )
+
+        (snapshot / "model.safetensors").unlink()
+
+        with self.assertRaisesRegex(
+            cc.ContractError,
+            "Missing cached model file",
+        ):
+            mi.resolve_cached_model(cache, revision)
+
+    def test_embedding_inventory_incomplete(self):
+        class MissingHashes(MemoryBackend):
+            def add(
+                self,
+                stream: str,
+                chunks: Sequence[Document],
+            ) -> None:
+                super().add(stream, chunks)
+                self.vector_hashes.clear()
+
+        target = self.repo / "missing_hashes"
+
+        with self.assertRaisesRegex(
+            cc.ContractError,
+            "Embedding inventory membership mismatch",
+        ):
+            self.run_build(target, MissingHashes())
+
+        self.assertTrue((target / "FAILED.json").is_file())
+        self.assertFalse((target / "READY.json").exists())
+
+    def test_independent_ready_verifier(self):
+        """Build and verify a synthetic index in separate processes."""
+        target = self.repo / "verified_store"
+
+        payload = {
+            "repo": str(self.repo),
+            "target": str(target),
+            "spec": asdict(self.contract.spec),
+        }
+
+        worker = r"""
+import json
+import sys
+from pathlib import Path
+
+import chromadb
+from chromadb.config import Settings
+from src.rag import corpus_contract as cc
+from src.rag import manifest_ingest as mi
+
+mode = sys.argv[1]
+data = json.load(sys.stdin)
+repo = Path(data["repo"])
+target = Path(data["target"])
+
+names = {
+    "narasi": "synthetic_narasi",
+    "sitasi": "synthetic_sitasi",
+}
+
+settings = Settings(anonymized_telemetry=False)
+
+if mode == "write":
+    contract = cc.load_contract(
+        repo, cc.CorpusSpec(**data["spec"])
+    )
+
+    cfg = {
+        "embeddings": dict(mi.EMBEDDINGS),
+        "chunking": mi.CHUNKING,
+    }
+
+    identity = {
+        "scope": "synthetic",
+        "collections": names,
+        "doc_ids": sorted(contract.metadata),
+        "file_ids": sorted(f.file_id for f in contract.files),
+    }
+
+    def factory(directory):
+        client = chromadb.PersistentClient(
+            path=str(directory / "chroma"),
+            settings=settings,
+        )
+
+        return mi.ChromaBackend(
+            client,
+            names,
+            lambda texts: [[1.0, 0.0] for _ in texts],
+        )
+
+    mi._run_build(
+        target,
+        identity,
+        contract.files,
+        contract.metadata,
+        lambda f: mi.prepare_file(
+            repo, f, contract.metadata[f.doc_id], cfg
+        ),
+        factory,
+        lambda: None,
+    )
+
+    print("SYNTHETIC BUILD: PASS")
+
+elif mode == "read":
+    ready = mi.verify_persisted_index(target)
+
+    if ready["files"] != 6 or ready["dimension"] != 2:
+        raise RuntimeError("Unexpected synthetic build totals")
+
+    print("INDEPENDENT READY VERIFY: PASS")
+
+elif mode == "tamper":
+    client = chromadb.PersistentClient(
+        path=str(target / "chroma"),
+        settings=settings,
+    )
+
+    col = client.get_collection(
+        name=names["narasi"],
+        embedding_function=None,
+    )
+
+    cid = col.get(limit=1)["ids"][0]
+
+    # Change one synthetic vector without changing its norm.
+    col.update(ids=[cid], embeddings=[[0.0, 1.0]])
+
+    try:
+        mi.verify_index_records(target, client)
+    except cc.ContractError as exc:
+        if "Embedding readback mismatch" not in str(exc):
+            raise
+
+        print("VECTOR TAMPER REJECTED: PASS")
+    else:
+        raise RuntimeError("Tampered vector accepted")
+
+else:
+    raise ValueError("Unknown mode")
+"""
+
+        for mode, marker in (
+            ("write", "SYNTHETIC BUILD: PASS"),
+            ("read", "INDEPENDENT READY VERIFY: PASS"),
+            ("tamper", "VECTOR TAMPER REJECTED: PASS"),
+        ):
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-E",
+                    "-s",
+                    "-B",
+                    "-X",
+                    "utf8",
+                    "-c",
+                    worker,
+                    mode,
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                env={
+                    **os.environ,
+                    "HF_HUB_OFFLINE": "1",
+                    "TRANSFORMERS_OFFLINE": "1",
+                },
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+                check=False,
+            )
+
+            self.assertEqual(
+                result.returncode,
+                0,
+                msg=result.stdout + result.stderr,
+            )
+
+            self.assertIn(marker, result.stdout)
+            print(result.stdout.strip())
+
     def test_production_entry_rejects_unpinned_revision(self):
         with patch.object(mi, "load_config") as load:
             with self.assertRaisesRegex(
@@ -920,6 +1149,7 @@ else:
                     scope="full",
                     doc_ids=None,
                     model_revision="main",
+                    model_cache_dir=Path("unused"),
                 )
 
             load.assert_not_called()

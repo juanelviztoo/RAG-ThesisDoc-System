@@ -6,6 +6,7 @@ Production execution is a separate G3/G7 decision.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -36,6 +37,7 @@ from src.rag.pdf_parser import BabLabel, DocMetadata, ParsedSection, StreamType
 STREAMS = ("narasi", "sitasi")
 
 MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+MODEL_DIMENSION = 384
 
 CHUNKING = {
     "narasi": {
@@ -102,6 +104,122 @@ def _write_new(path: Path, value: Any) -> str:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def resolve_cached_model(
+    cache_dir: Path,
+    revision: str,
+) -> tuple[Path, dict[str, Any]]:
+    """Resolve the exact local snapshot and fingerprint its files."""
+    cc.require(
+        re.fullmatch(r"[0-9a-f]{40}", revision) is not None,
+        "Exact model revision required",
+    )
+
+    cache_dir = cache_dir.resolve(strict=True)
+    root = cache_dir / ("models--" + MODEL.replace("/", "--"))
+
+    cc.require(
+        root.is_dir() and root.resolve(strict=True) == root,
+        "Invalid model cache root",
+    )
+
+    snapshot = root / "snapshots" / revision
+
+    cc.require(
+        snapshot.is_dir() and snapshot.resolve(strict=True) == snapshot,
+        "Invalid cached snapshot",
+    )
+
+    # Required files for the locally identified model revision.
+    required = (
+        "modules.json",
+        "config.json",
+        "tokenizer_config.json",
+        "tokenizer.json",
+        "model.safetensors",
+        "1_Pooling/config.json",
+    )
+
+    for name in required:
+        cc.require(
+            (snapshot / name).is_file(),
+            f"Missing cached model file: {name}",
+        )
+
+    hashes: dict[str, str] = {}
+
+    for path in sorted(snapshot.rglob("*")):
+        resolved = path.resolve(strict=True)
+
+        cc.require(
+            resolved.is_relative_to(root),
+            "Model cache path escaped root",
+        )
+
+        if path.is_dir():
+            cc.require(resolved == path, "Aliased model directory")
+            continue
+
+        cc.require(path.is_file(), "Invalid model cache entry")
+
+        before = resolved.stat()
+
+        cc.require(before.st_size > 0, "Empty model cache file")
+
+        with resolved.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
+
+        after = resolved.stat()
+
+        def identity(info: os.stat_result) -> tuple[int, ...]:
+            return (
+                info.st_size,
+                info.st_mtime_ns,
+                info.st_ino,
+                info.st_dev,
+            )
+
+        cc.require(
+            identity(before) == identity(after) and path.resolve(strict=True) == resolved,
+            "Model cache changed during read",
+        )
+
+        hashes[path.relative_to(snapshot).as_posix()] = digest
+
+    return snapshot, {
+        "revision": revision,
+        "cache_dir": str(cache_dir),
+        "snapshot_path": str(snapshot),
+        "files_sha256": hashes,
+        "inventory_sha256": cc.sha256(_json_bytes(hashes)),
+    }
+
+
+def load_local_embedder(
+    snapshot: Path,
+) -> Callable[[list[str]], list[list[float]]]:
+    """Load the exact cached model without network downloads."""
+    cc.require(
+        os.environ.get("HF_HUB_OFFLINE") == "1" and os.environ.get("TRANSFORMERS_OFFLINE") == "1",
+        "Set offline environment before starting Python",
+    )
+
+    from langchain_huggingface import HuggingFaceEmbeddings
+
+    embedder = HuggingFaceEmbeddings(
+        model_name=str(snapshot),
+        model_kwargs={
+            "device": "cpu",
+            "local_files_only": True,
+            "trust_remote_code": False,
+        },
+        encode_kwargs={
+            "normalize_embeddings": True,
+        },
+    )
+
+    return embedder.embed_documents
 
 
 def validate_policy(cfg: Mapping[str, Any]) -> None:
@@ -338,6 +456,7 @@ def prepare_file(
 
 class Backend(Protocol):
     dimension: int | None
+    vector_hashes: dict[str, str]
 
     def add(
         self,
@@ -351,6 +470,31 @@ class Backend(Protocol):
     ) -> Iterable[Document]: ...
 
     def count(self, stream: str) -> int: ...
+
+
+def vector_digest(vector: Sequence[float], dimension: int) -> str:
+    """Validate unit vectors and hash canonical little-endian float32 bytes."""
+    cc.require(
+        type(dimension) is int and dimension > 0 and len(vector) == dimension,
+        "Embedding dimension drift",
+    )
+
+    cc.require(
+        all(math.isfinite(x) for x in vector),
+        "Invalid embedding vector",
+    )
+
+    cc.require(
+        math.isclose(
+            math.sqrt(sum(float(x) ** 2 for x in vector)),
+            1.0,
+            rel_tol=1e-4,
+            abs_tol=1e-4,
+        ),
+        "Embedding not normalized",
+    )
+
+    return cc.sha256(struct.pack(f"<{dimension}f", *vector))
 
 
 class ChromaBackend:
@@ -388,32 +532,10 @@ class ChromaBackend:
         }
 
     def _vector(self, vector: Sequence[float]) -> str:
-        """Validate finite, dimension-consistent, normalized vectors."""
-        cc.require(
-            len(vector) > 0 and all(math.isfinite(x) for x in vector),
-            "Invalid embedding vector",
-        )
-
         if self.dimension is None:
             self.dimension = len(vector)
 
-        cc.require(
-            len(vector) == self.dimension,
-            "Embedding dimension drift",
-        )
-
-        cc.require(
-            math.isclose(
-                math.sqrt(sum(float(x) ** 2 for x in vector)),
-                1.0,
-                rel_tol=1e-4,
-                abs_tol=1e-4,
-            ),
-            "Embedding not normalized",
-        )
-
-        # Chroma stores float32; compare canonical float32 bytes.
-        return cc.sha256(struct.pack(f"<{len(vector)}f", *vector))
+        return vector_digest(vector, self.dimension)
 
     def add(
         self,
@@ -453,71 +575,69 @@ class ChromaBackend:
         return int(self.collections[stream].count())
 
     def read(self, stream: str) -> Iterable[Document]:
-        """Read existing stored records without creating a collection."""
-        col = self.client.get_collection(
-            name=self.names[stream],
-            embedding_function=None,
+        dimension = self.dimension
+
+        if dimension is None:
+            raise cc.ContractError("Missing embedding dimension")
+
+        return _read_collection(
+            self.client,
+            self.names[stream],
+            self.vector_hashes,
+            dimension,
         )
 
-        count = col.count()
 
-        for offset in range(0, count, 256):
-            result = col.get(
-                limit=256,
-                offset=offset,
-                include=[
-                    "documents",
-                    "metadatas",
-                    "embeddings",
-                ],
-            )
+def _read_collection(
+    client: Any,
+    name: str,
+    hashes: Mapping[str, str],
+    dimension: int,
+) -> Iterable[Document]:
+    """Read an existing collection and validate stored vectors."""
+    col = client.get_collection(
+        name=name,
+        embedding_function=None,
+    )
 
-            ids, texts, metas, vectors = (
-                result[k]
-                for k in (
-                    "ids",
-                    "documents",
-                    "metadatas",
-                    "embeddings",
-                )
-            )
+    count = col.count()
 
-            if texts is None or metas is None or vectors is None:
-                raise cc.ContractError("Incomplete Chroma readback")
+    for offset in range(0, count, 256):
+        result = col.get(
+            limit=256,
+            offset=offset,
+            include=["documents", "metadatas", "embeddings"],
+        )
 
-            cc.require(
-                len(ids) == len(texts) == len(metas) == len(vectors),
-                "Readback length mismatch",
-            )
+        ids, texts, metas, vectors = (
+            result[k] for k in ("ids", "documents", "metadatas", "embeddings")
+        )
 
-            for cid, text, meta, vector in zip(
-                ids,
-                texts,
-                metas,
-                vectors,
-                strict=True,
-            ):
-                cc.require(
-                    isinstance(text, str)
-                    and isinstance(meta, dict)
-                    and cid == meta.get("chunk_id"),
-                    "Readback ID/metadata mismatch",
-                )
-
-                cc.require(
-                    self._vector(vector) == self.vector_hashes.get(cid),
-                    "Embedding readback mismatch",
-                )
-
-                yield Document(
-                    page_content=text,
-                    metadata=meta,
-                )
+        if texts is None or metas is None or vectors is None:
+            raise cc.ContractError("Incomplete Chroma readback")
 
         cc.require(
-            col.count() == count,
-            "Collection changed during readback",
+            len(ids) == len(texts) == len(metas) == len(vectors),
+            "Readback length mismatch",
         )
+
+        for cid, text, meta, vector in zip(ids, texts, metas, vectors, strict=True):
+            cc.require(
+                isinstance(text, str) and isinstance(meta, dict) and cid == meta.get("chunk_id"),
+                "Readback ID/metadata mismatch",
+            )
+
+            cc.require(
+                vector_digest(vector, dimension) == hashes.get(cid),
+                "Embedding readback mismatch",
+            )
+
+            yield Document(page_content=text, metadata=meta)
+
+    cc.require(
+        col.count() == count,
+        "Collection changed during readback",
+    )
 
 
 # ============================================================
@@ -762,6 +882,18 @@ def _run_build(
             expected,
         )
 
+        vectors = dict(backend.vector_hashes)
+
+        cc.require(
+            set(vectors) == all_ids and all(cc.valid_sha(v) for v in vectors.values()),
+            "Embedding inventory membership mismatch",
+        )
+
+        embedding_hash = _write_new(
+            target / "embedding_inventory.json",
+            vectors,
+        )
+
         current = "final preflight"
         final_check()
 
@@ -775,6 +907,7 @@ def _run_build(
             "chunks": {s: len(expected[s]) for s in STREAMS},
             "catalog_sha256": catalog_hash,
             "chunk_inventory_sha256": expected_hash,
+            "embedding_inventory_sha256": embedding_hash,
         }
 
         # Publish READY only after the complete marker has been verified.
@@ -819,6 +952,223 @@ def _run_build(
 # ============================================================
 
 
+def _read_build_json(
+    target: Path,
+    name: str,
+    digest: str | None = None,
+) -> dict[str, Any]:
+    """Read and verify an immutable build artifact."""
+    raw = cc._read(cc._contained(target, name, directory=False))
+
+    if digest is not None:
+        cc.require(
+            cc.valid_sha(digest) and cc.sha256(raw) == digest,
+            f"Artifact hash mismatch: {name}",
+        )
+
+    value = json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=cc._unique_object,
+        parse_constant=cc._reject_constant,
+    )
+
+    if not isinstance(value, dict) or _json_bytes(value) != raw:
+        raise cc.ContractError(f"Invalid build JSON: {name}")
+
+    return value
+
+
+def verify_index_records(
+    target: Path,
+    client: Any,
+) -> dict[str, Any]:
+    """Reconcile READY artifacts against independently opened storage."""
+    target = target.resolve(strict=True)
+
+    for marker in ("FAILED.json", "READY.pending.json"):
+        path = target / marker
+
+        cc.require(
+            not path.exists() and not path.is_symlink(),
+            f"Invalid build marker: {marker}",
+        )
+
+    ready = _read_build_json(target, "READY.json")
+    building = _read_build_json(target, "BUILDING.json")
+
+    cc.require(
+        ready.get("state") == "READY"
+        and building.get("state") == "BUILDING"
+        and ready["identity"] == building["identity"],
+        "Build marker mismatch",
+    )
+
+    identity = ready["identity"]
+    dimension = ready["dimension"]
+
+    cc.require(
+        type(dimension) is int and dimension > 0,
+        "Invalid READY dimension",
+    )
+
+    if identity.get("scope") in ("full", "smoke"):
+        cc.require(
+            identity.get("schema") == "manifest-index-v2" and dimension == MODEL_DIMENSION,
+            "Production schema/dimension mismatch",
+        )
+
+    for key in (
+        "chunk_inventory_sha256",
+        "embedding_inventory_sha256",
+        "catalog_sha256",
+    ):
+        cc.require(
+            cc.valid_sha(ready.get(key)),
+            f"Invalid READY hash: {key}",
+        )
+
+    expected = _read_build_json(
+        target,
+        "chunk_inventory.json",
+        ready["chunk_inventory_sha256"],
+    )
+
+    vectors = _read_build_json(
+        target,
+        "embedding_inventory.json",
+        ready["embedding_inventory_sha256"],
+    )
+
+    catalog = _read_build_json(
+        target,
+        "doc_catalog.json",
+        ready["catalog_sha256"],
+    )
+
+    cc.require(
+        set(expected) == set(STREAMS),
+        "Invalid stream inventory",
+    )
+
+    names = identity["collections"]
+
+    cc.require(
+        set(names) == set(STREAMS)
+        and len(set(names.values())) == 2
+        and {getattr(c, "name", c) for c in client.list_collections()} == set(names.values()),
+        "Collection membership mismatch",
+    )
+
+    all_ids: set[str] = set()
+
+    for stream in STREAMS:
+        ids = set(expected[stream])
+
+        cc.require(
+            bool(ids) and not ids.intersection(all_ids),
+            "Invalid stream chunk membership",
+        )
+
+        all_ids.update(ids)
+
+        cc.require(
+            all(cc.valid_sha(v) for v in expected[stream].values()),
+            "Invalid chunk digest",
+        )
+
+    cc.require(
+        set(vectors) == all_ids and all(cc.valid_sha(v) for v in vectors.values()),
+        "Embedding inventory membership mismatch",
+    )
+
+    cc.require(
+        set(catalog) == set(identity["doc_ids"]) and len(catalog) == ready["docs"],
+        "Catalog document membership mismatch",
+    )
+
+    file_ids: set[str] = set()
+    catalog_chunks: dict[str, set[str]] = {s: set() for s in STREAMS}
+    owners: dict[str, str] = {}
+
+    for doc, entry in catalog.items():
+        cc.require(
+            entry["doc_id"] == doc,
+            "Catalog document identity mismatch",
+        )
+
+        for fid, file in entry["files"].items():
+            cc.require(
+                fid not in file_ids and file["file_id"] == fid and file["doc_id"] == doc,
+                "Catalog file identity mismatch",
+            )
+
+            file_ids.add(fid)
+            ids = file["chunk_ids"]
+            stream = file["stream"]
+
+            cc.require(
+                stream in STREAMS
+                and len(ids) == len(set(ids)) == file["n_chunks"]
+                and not set(ids).intersection(owners),
+                "Catalog chunk membership mismatch",
+            )
+
+            catalog_chunks[stream].update(ids)
+            owners.update({cid: fid for cid in ids})
+
+    cc.require(
+        file_ids == set(identity["file_ids"]) and len(file_ids) == ready["files"],
+        "Catalog file membership mismatch",
+    )
+
+    for stream in STREAMS:
+        seen: dict[str, str] = {}
+
+        for chunk in _read_collection(client, names[stream], vectors, dimension):
+            cid = chunk.metadata["chunk_id"]
+
+            cc.require(
+                cid not in seen
+                and owners.get(cid) == chunk.metadata["file_id"]
+                and chunk.metadata["stream"] == stream,
+                "Stored chunk ownership mismatch",
+            )
+
+            seen[cid] = _chunk_digest(chunk)
+
+        cc.require(
+            seen == expected[stream]
+            and set(seen) == catalog_chunks[stream]
+            and len(seen) == ready["chunks"][stream]
+            and client.get_collection(
+                name=names[stream],
+                embedding_function=None,
+            ).count()
+            == len(seen),
+            f"Independent readback mismatch: {stream}",
+        )
+
+    return ready
+
+
+def verify_persisted_index(target: Path) -> dict[str, Any]:
+    """Verify an existing database after its writer process has exited."""
+    target = target.resolve(strict=True)
+
+    cc._contained(target, "READY.json", directory=False)
+    cc._contained(target, "chroma/chroma.sqlite3", directory=False)
+
+    import chromadb
+    from chromadb.config import Settings
+
+    client = chromadb.PersistentClient(
+        path=str(target / "chroma"),
+        settings=Settings(anonymized_telemetry=False),
+    )
+
+    return verify_index_records(target, client)
+
+
 def _source_identity(repo: Path) -> dict[str, Any]:
     head = subprocess.check_output(
         ["git", "rev-parse", "HEAD"],
@@ -838,6 +1188,7 @@ def build_manifest_index(
     scope: str,
     doc_ids: Sequence[str] | None,
     model_revision: str,
+    model_cache_dir: Path,
 ) -> Path:
     """Production orchestration. Do not call during G2."""
     cc.require(
@@ -867,6 +1218,11 @@ def build_manifest_index(
     cc.validate_physical(repo, contract)
 
     source = _source_identity(repo)
+
+    snapshot, model_identity = resolve_cached_model(
+        model_cache_dir,
+        model_revision,
+    )
 
     effective_cfg = {k: v for k, v in cfg.items() if k not in {"_config_path", "_base_path"}}
 
@@ -907,7 +1263,7 @@ def build_manifest_index(
     names = dict(cfg["index"]["collections"])
 
     identity = {
-        "schema": "manifest-index-v1",
+        "schema": "manifest-index-v2",
         "build_id": build_id,
         "scope": scope,
         "release": spec.release,
@@ -922,7 +1278,8 @@ def build_manifest_index(
         "chunking": CHUNKING,
         "embedding": {
             **EMBEDDINGS,
-            "revision": model_revision,
+            **model_identity,
+            "dimension": MODEL_DIMENSION,
         },
         "python": sys.version.split()[0],
         "packages": versions,
@@ -930,51 +1287,33 @@ def build_manifest_index(
     }
 
     def factory(directory: Path) -> Backend:
-        # Lazy imports: no model or persistent index at module import.
+        # Lazy imports; model is loaded only during an authorized build.
         import chromadb
         from chromadb.config import Settings
-        from huggingface_hub import snapshot_download
-        from langchain_huggingface import HuggingFaceEmbeddings
 
-        snapshot = Path(
-            snapshot_download(
-                repo_id=MODEL,
-                revision=model_revision,
-                local_files_only=True,
-            )
-        )
-
-        cc.require(
-            snapshot.name == model_revision and snapshot.is_dir(),
-            "Cached model revision mismatch",
-        )
-
-        embedder = HuggingFaceEmbeddings(
-            model_name=str(snapshot),
-            model_kwargs={
-                "device": "cpu",
-                "local_files_only": True,
-            },
-            encode_kwargs={
-                "normalize_embeddings": True,
-            },
-        )
+        embed = load_local_embedder(snapshot)
 
         client = chromadb.PersistentClient(
             path=str(directory / "chroma"),
             settings=Settings(anonymized_telemetry=False),
         )
 
-        return ChromaBackend(
-            client,
-            names,
-            embedder.embed_documents,
-        )
+        backend = ChromaBackend(client, names, embed)
+
+        # Production must use the confirmed model dimension.
+        backend.dimension = MODEL_DIMENSION
+
+        return backend
 
     def final_check() -> None:
         cc.require(
             _source_identity(repo) == source,
             "Source changed during build",
+        )
+
+        cc.require(
+            resolve_cached_model(model_cache_dir, model_revision)[1] == model_identity,
+            "Model cache changed during build",
         )
 
         cc.load_contract(repo, spec)
