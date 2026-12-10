@@ -1,0 +1,28 @@
+# DP1 contract only. Not an executable ingestion or retrieval configuration.
+corpus:
+  mode: manifest
+  release: corpus-v1.0-frozen-20261206
+  root: data_final/corpus_v1
+
+  manifest_path: data_final/corpus_v1_contract/corpus_manifest_v1.csv
+  manifest_sha256: 5232fef9062fc7b7faa9e95c0034a8683834b79d7b10bed5c98ffe91e9332df7
+
+  metadata_snapshot_path: data_final/corpus_v1_contract/metadata_snapshot_v1.json
+  metadata_snapshot_sha256: ac292a596e50eab38b54a7dd34b53e2de03f361a19bb841598dc2f0fd56b043c
+
+  metadata_meta_path: data_final/corpus_v1_contract/metadata_snapshot_meta.json
+  metadata_meta_sha256: 0c7b7ebf789fe261dd5f275b24bcbe98a879559d25f181afb60968eb3b00ea9b
+
+  effective_inventory_sha256: fbf30fee0df0fe2a6666dd9695cd05ea15727d538abcfdc17422317582ba32d4
+
+  expected_docs: 100
+  expected_files: 600
+  expected_bytes: 404712457
+  expected_pages: 5912
+
+# Namespace reservation only; DP2 must choose a fresh build_id below this root.
+index:
+  persist_dir: data_index/corpus_v1
+  collections:
+    narasi: skripsi_corpus_v1_narasi
+    sitasi: skripsi_corpus_v1_sitasi
