@@ -1,4 +1,4 @@
-# DP1 contract only. Not an executable ingestion or retrieval configuration.
+# DP2 manifest contract. Legacy runtime remains blocked.
 corpus:
   mode: manifest
   release: corpus-v1.0-frozen-20261206
@@ -26,3 +26,17 @@ index:
   collections:
     narasi: skripsi_corpus_v1_narasi
     sitasi: skripsi_corpus_v1_sitasi
+
+# Preserve the effective V3.0d ingestion policy.
+embeddings:
+  model_name: sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+  device: cpu
+  normalize: true
+
+chunking:
+  narasi:
+    chunk_size: 1200
+    chunk_overlap: 200
+  sitasi:
+    chunk_size: 500
+    chunk_overlap: 0

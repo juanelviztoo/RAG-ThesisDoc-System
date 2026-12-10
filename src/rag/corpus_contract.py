@@ -868,6 +868,23 @@ def _inventory(
             _safe_entry(path, directory=False)
 
 
+def read_verified_pdf(repo: Path, file: CorpusFile) -> bytes:
+    """Return exact validated bytes; page count is checked by the consumer."""
+    path = _contained(
+        repo.resolve(strict=True),
+        f"{ROOT}/{file.corpus_relative_path}",
+        directory=False,
+    )
+    raw = _read(path, file.effective_bytes)
+
+    require(
+        sha256(raw) == file.effective_sha256,
+        f"PDF SHA-256 mismatch: {file.file_id}",
+    )
+
+    return raw
+
+
 def _pdf_pages(raw: bytes) -> int:
     import fitz  # PyMuPDF; imported only for physical validation.
 
@@ -891,18 +908,7 @@ def validate_physical(
     counts = Counter()
 
     for f in contract.files:
-        path = _contained(
-            repo,
-            f"{ROOT}/{f.corpus_relative_path}",
-            directory=False,
-        )
-
-        raw = _read(path, f.effective_bytes)
-
-        require(
-            sha256(raw) == f.effective_sha256,
-            f"PDF SHA-256 mismatch: {f.file_id}",
-        )
+        raw = read_verified_pdf(repo, f)
 
         try:
             pages = _pdf_pages(raw)

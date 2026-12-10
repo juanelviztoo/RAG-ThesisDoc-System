@@ -23,6 +23,7 @@ Prinsip desain:
     - Running header detection mencegah false-positive dari header berulang
     - TOC page detection mencegah false-positive dari halaman Daftar Isi
 """
+
 from __future__ import annotations
 
 import re
@@ -35,6 +36,7 @@ from typing import Dict, List, Literal, Optional, Tuple, Union
 # ── Primary extractor: PyMuPDF ────────────────────────────────────────────────
 try:
     import fitz  # PyMuPDF
+
     _FITZ_OK = True
 except ImportError:  # pragma: no cover
     _FITZ_OK = False
@@ -48,6 +50,7 @@ except ImportError:  # pragma: no cover
 # ── Fallback extractor: pypdf ─────────────────────────────────────────────────
 try:
     from pypdf import PdfReader as _PdfReader
+
     _PYPDF_OK = True
 except ImportError:  # pragma: no cover
     _PYPDF_OK = False
@@ -57,46 +60,52 @@ except ImportError:  # pragma: no cover
 # Type aliases
 # ═════════════════════════════════════════════════════════════════════════════
 
-StreamType  = Literal["narasi", "sitasi"]
-BabLabel    = Literal[
-    "BAB_I", "BAB_II", "BAB_III", "BAB_IV", "BAB_V",
-    "DAFTAR_PUSTAKA", "UNKNOWN", "SKIP",
+StreamType = Literal["narasi", "sitasi"]
+BabLabel = Literal[
+    "BAB_I",
+    "BAB_II",
+    "BAB_III",
+    "BAB_IV",
+    "BAB_V",
+    "DAFTAR_PUSTAKA",
+    "UNKNOWN",
+    "SKIP",
 ]
-RoutingMode = Literal["filename", "regex"]
+RoutingMode = Literal["filename", "regex", "manifest"]
 
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Konstanta
 # ═════════════════════════════════════════════════════════════════════════════
 
-_MAX_HEADER_LINE_LEN = 80   # baris lebih panjang → tidak dianggap header bab
-_MIN_TITLE_LINE_LEN  = 15   # baris lebih pendek  → diabaikan untuk ekstraksi judul
+_MAX_HEADER_LINE_LEN = 80  # baris lebih panjang → tidak dianggap header bab
+_MIN_TITLE_LINE_LEN = 15  # baris lebih pendek  → diabaikan untuk ekstraksi judul
 
 # Mapping numeral yang dikenali → BabLabel standar
 _NUMERAL_TO_BAB: Dict[str, BabLabel] = {
-    "I":   "BAB_I",
-    "1":   "BAB_I",
-    "II":  "BAB_II",
-    "2":   "BAB_II",
+    "I": "BAB_I",
+    "1": "BAB_I",
+    "II": "BAB_II",
+    "2": "BAB_II",
     "III": "BAB_III",
-    "3":   "BAB_III",
-    "IV":  "BAB_IV",
-    "4":   "BAB_IV",
-    "V":   "BAB_V",
-    "5":   "BAB_V",
+    "3": "BAB_III",
+    "IV": "BAB_IV",
+    "4": "BAB_IV",
+    "V": "BAB_V",
+    "5": "BAB_V",
 }
 
 # Mapping BabLabel → stream
 # BAB_I–V  → narasi  |  DAFTAR_PUSTAKA → sitasi  |  UNKNOWN → narasi (conservative)
 _LABEL_TO_STREAM: Dict[str, Optional[StreamType]] = {
-    "BAB_I":          "narasi",
-    "BAB_II":         "narasi",
-    "BAB_III":        "narasi",
-    "BAB_IV":         "narasi",
-    "BAB_V":          "narasi",
+    "BAB_I": "narasi",
+    "BAB_II": "narasi",
+    "BAB_III": "narasi",
+    "BAB_IV": "narasi",
+    "BAB_V": "narasi",
     "DAFTAR_PUSTAKA": "sitasi",
-    "UNKNOWN":        "narasi",
-    "SKIP":           None,
+    "UNKNOWN": "narasi",
+    "SKIP": None,
 }
 
 
@@ -176,40 +185,40 @@ _PRODI_INLINE_RE = re.compile(
 # Diurutkan: paling spesifik dulu (IV sebelum I, sitasi sebelum narasi, dst.)
 _FILENAME_RULES: List[Tuple[re.Pattern, Optional[StreamType], BabLabel]] = [
     # ── Sitasi ────────────────────────────────────────────────────────────
-    (re.compile(r"daftar[_\s\-]*pustaka",   re.I), "sitasi", "DAFTAR_PUSTAKA"),
+    (re.compile(r"daftar[_\s\-]*pustaka", re.I), "sitasi", "DAFTAR_PUSTAKA"),
     (re.compile(r"daftar[_\s\-]*referensi", re.I), "sitasi", "DAFTAR_PUSTAKA"),
-    (re.compile(r"\breference",             re.I), "sitasi", "DAFTAR_PUSTAKA"),
-    (re.compile(r"\bbibliograph",           re.I), "sitasi", "DAFTAR_PUSTAKA"),
+    (re.compile(r"\breference", re.I), "sitasi", "DAFTAR_PUSTAKA"),
+    (re.compile(r"\bbibliograph", re.I), "sitasi", "DAFTAR_PUSTAKA"),
     # ── Narasi: Roman (panjang dulu agar tidak partial-match) ────────────
-    (re.compile(r"\bbab[_\s\-]*viii\b",    re.I), "narasi", "UNKNOWN"),
-    (re.compile(r"\bbab[_\s\-]*vii\b",     re.I), "narasi", "UNKNOWN"),
-    (re.compile(r"\bbab[_\s\-]*vi\b",      re.I), "narasi", "UNKNOWN"),
-    (re.compile(r"\bbab[_\s\-]*iv\b",      re.I), "narasi", "BAB_IV"),
-    (re.compile(r"\bbab[_\s\-]*v\b",       re.I), "narasi", "BAB_V"),
-    (re.compile(r"\bbab[_\s\-]*iii\b",     re.I), "narasi", "BAB_III"),
-    (re.compile(r"\bbab[_\s\-]*ii\b",      re.I), "narasi", "BAB_II"),
-    (re.compile(r"\bbab[_\s\-]*i\b",       re.I), "narasi", "BAB_I"),
+    (re.compile(r"\bbab[_\s\-]*viii\b", re.I), "narasi", "UNKNOWN"),
+    (re.compile(r"\bbab[_\s\-]*vii\b", re.I), "narasi", "UNKNOWN"),
+    (re.compile(r"\bbab[_\s\-]*vi\b", re.I), "narasi", "UNKNOWN"),
+    (re.compile(r"\bbab[_\s\-]*iv\b", re.I), "narasi", "BAB_IV"),
+    (re.compile(r"\bbab[_\s\-]*v\b", re.I), "narasi", "BAB_V"),
+    (re.compile(r"\bbab[_\s\-]*iii\b", re.I), "narasi", "BAB_III"),
+    (re.compile(r"\bbab[_\s\-]*ii\b", re.I), "narasi", "BAB_II"),
+    (re.compile(r"\bbab[_\s\-]*i\b", re.I), "narasi", "BAB_I"),
     # ── Narasi: Arab ──────────────────────────────────────────────────────
-    (re.compile(r"\bbab[_\s\-]*1\b",       re.I), "narasi", "BAB_I"),
-    (re.compile(r"\bbab[_\s\-]*2\b",       re.I), "narasi", "BAB_II"),
-    (re.compile(r"\bbab[_\s\-]*3\b",       re.I), "narasi", "BAB_III"),
-    (re.compile(r"\bbab[_\s\-]*4\b",       re.I), "narasi", "BAB_IV"),
-    (re.compile(r"\bbab[_\s\-]*5\b",       re.I), "narasi", "BAB_V"),
+    (re.compile(r"\bbab[_\s\-]*1\b", re.I), "narasi", "BAB_I"),
+    (re.compile(r"\bbab[_\s\-]*2\b", re.I), "narasi", "BAB_II"),
+    (re.compile(r"\bbab[_\s\-]*3\b", re.I), "narasi", "BAB_III"),
+    (re.compile(r"\bbab[_\s\-]*4\b", re.I), "narasi", "BAB_IV"),
+    (re.compile(r"\bbab[_\s\-]*5\b", re.I), "narasi", "BAB_V"),
     # ── Skip sections ─────────────────────────────────────────────────────
-    (re.compile(r"halaman[_\s\-]*depan",   re.I), None, "SKIP"), 
-    (re.compile(r"halaman[_\s\-]*awal",    re.I), None, "SKIP"),
-    (re.compile(r"\bcover\b",              re.I), None, "SKIP"),
-    (re.compile(r"halaman[_\s\-]*judul",   re.I), None, "SKIP"),
-    (re.compile(r"\blampiran\b",           re.I), None, "SKIP"),
-    (re.compile(r"\bappendix\b",           re.I), None, "SKIP"),
-    (re.compile(r"\babstrak\b",            re.I), None, "SKIP"),
-    (re.compile(r"\babstract\b",           re.I), None, "SKIP"),
-    (re.compile(r"kata[_\s\-]*pengantar",  re.I), None, "SKIP"),
-    (re.compile(r"daftar[_\s\-]*isi",      re.I), None, "SKIP"),
-    (re.compile(r"daftar[_\s\-]*gambar",   re.I), None, "SKIP"),
-    (re.compile(r"daftar[_\s\-]*tabel",    re.I), None, "SKIP"),
-    (re.compile(r"\bpengesahan\b",         re.I), None, "SKIP"),
-    (re.compile(r"\bpernyataan\b",         re.I), None, "SKIP"),
+    (re.compile(r"halaman[_\s\-]*depan", re.I), None, "SKIP"),
+    (re.compile(r"halaman[_\s\-]*awal", re.I), None, "SKIP"),
+    (re.compile(r"\bcover\b", re.I), None, "SKIP"),
+    (re.compile(r"halaman[_\s\-]*judul", re.I), None, "SKIP"),
+    (re.compile(r"\blampiran\b", re.I), None, "SKIP"),
+    (re.compile(r"\bappendix\b", re.I), None, "SKIP"),
+    (re.compile(r"\babstrak\b", re.I), None, "SKIP"),
+    (re.compile(r"\babstract\b", re.I), None, "SKIP"),
+    (re.compile(r"kata[_\s\-]*pengantar", re.I), None, "SKIP"),
+    (re.compile(r"daftar[_\s\-]*isi", re.I), None, "SKIP"),
+    (re.compile(r"daftar[_\s\-]*gambar", re.I), None, "SKIP"),
+    (re.compile(r"daftar[_\s\-]*tabel", re.I), None, "SKIP"),
+    (re.compile(r"\bpengesahan\b", re.I), None, "SKIP"),
+    (re.compile(r"\bpernyataan\b", re.I), None, "SKIP"),
 ]
 
 
@@ -217,16 +226,18 @@ _FILENAME_RULES: List[Tuple[re.Pattern, Optional[StreamType], BabLabel]] = [
 # Data classes
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 @dataclass
 class DocMetadata:
     """
     Metadata level dokumen — nilainya sama untuk semua section dalam satu PDF.
     Dipakai untuk ChromaDB metadata dan doc_catalog.json.
     """
-    judul:   str
+
+    judul: str
     penulis: str
-    tahun:   Optional[int]
-    prodi:   Optional[str]
+    tahun: Optional[int]
+    prodi: Optional[str]
 
 
 @dataclass
@@ -242,14 +253,15 @@ class ParsedSection:
         page_start   : page_num halaman pertama section (0-indexed)
         page_end     : page_num halaman terakhir section (0-indexed, inclusive)
         doc_meta     : metadata dokumen (judul, penulis, tahun, prodi)
-        routing_mode : "filename" atau "regex" — untuk logging/audit di ingest.py
+        routing_mode : "filename", "regex", atau "manifest" — sumber routing section
     """
-    stream:       Optional[StreamType]
-    bab_label:    BabLabel
-    pages:        List[Tuple[int, str]]
-    page_start:   int
-    page_end:     int
-    doc_meta:     DocMetadata
+
+    stream: Optional[StreamType]
+    bab_label: BabLabel
+    pages: List[Tuple[int, str]]
+    page_start: int
+    page_end: int
+    doc_meta: DocMetadata
     routing_mode: RoutingMode
 
     @property
@@ -275,16 +287,18 @@ class ParsedSection:
 
 # ── Internal boundary event (tidak diekspos ke luar modul) ───────────────────
 
+
 @dataclass
 class _BoundaryEvent:
-    page_num:  int
+    page_num: int
     bab_label: BabLabel
-    raw_line:  str  # untuk logging/debug
+    raw_line: str  # untuk logging/debug
 
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Page extraction — fitz primary, pypdf fallback
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _extract_pages_fitz(pdf_path: Path) -> List[Tuple[int, str]]:
     """Ekstrak (page_num, text) dari semua halaman menggunakan PyMuPDF."""
@@ -330,14 +344,13 @@ def _extract_pages(path: Path) -> List[Tuple[int, str]]:
                 f"Kedua extractor (fitz + pypdf) gagal untuk '{path.name}': {exc}"
             ) from exc
 
-    raise RuntimeError(
-        "Tidak ada PDF extractor yang tersedia. Install: pip install pymupdf"
-    )
+    raise RuntimeError("Tidak ada PDF extractor yang tersedia. Install: pip install pymupdf")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Filename routing
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _check_filename_routing(
     pdf_path: Path,
@@ -356,6 +369,7 @@ def _check_filename_routing(
 # ═════════════════════════════════════════════════════════════════════════════
 # Boundary detection (untuk regex parsing)
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _check_bab_line(line: str) -> Optional[BabLabel]:
     """
@@ -421,7 +435,7 @@ def _scan_boundaries(
                 numeral_match = _NUMERAL_STANDALONE_RE.match(stripped)
                 if numeral_match and len(stripped) <= _MAX_HEADER_LINE_LEN:
                     numeral = numeral_match.group(1).upper()
-                    label   = _NUMERAL_TO_BAB.get(numeral, "UNKNOWN")
+                    label = _NUMERAL_TO_BAB.get(numeral, "UNKNOWN")
                     page_events.append(_BoundaryEvent(page_num, label, f"BAB {stripped}"))
                 found_bab_alone = False
                 continue
@@ -449,8 +463,7 @@ def _scan_boundaries(
     toc_pages: set = set()
     for page_num, evs in events_per_page.items():
         distinct_bab = {
-            ev.bab_label for ev in evs
-            if ev.bab_label not in ("DAFTAR_PUSTAKA", "SKIP", "UNKNOWN")
+            ev.bab_label for ev in evs if ev.bab_label not in ("DAFTAR_PUSTAKA", "SKIP", "UNKNOWN")
         }
         if len(distinct_bab) >= 3:
             toc_pages.add(page_num)
@@ -497,6 +510,7 @@ def _scan_boundaries(
 # Section building
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def _build_sections_from_boundaries(
     pages: List[Tuple[int, str]],
     boundaries: List[_BoundaryEvent],
@@ -515,10 +529,10 @@ def _build_sections_from_boundaries(
     if not pages:
         return []
 
-    all_page_nums   = [pn for pn, _ in pages]
-    page_text_map   = {pn: txt for pn, txt in pages}
-    first_page      = all_page_nums[0]
-    last_page       = all_page_nums[-1]
+    all_page_nums = [pn for pn, _ in pages]
+    page_text_map = {pn: txt for pn, txt in pages}
+    first_page = all_page_nums[0]
+    last_page = all_page_nums[-1]
 
     # ── Dedup: jika label sama & page sama, ambil pertama (idempoten) ─────────
     seen_keys: set = set()
@@ -541,15 +555,17 @@ def _build_sections_from_boundaries(
             stacklevel=3,
         )
         all_pages_data = [(pn, page_text_map[pn]) for pn in all_page_nums]
-        sections.append(ParsedSection(
-            stream="narasi",
-            bab_label="UNKNOWN",
-            pages=all_pages_data,
-            page_start=first_page,
-            page_end=last_page,
-            doc_meta=doc_meta,
-            routing_mode=routing_mode,
-        ))
+        sections.append(
+            ParsedSection(
+                stream="narasi",
+                bab_label="UNKNOWN",
+                pages=all_pages_data,
+                page_start=first_page,
+                page_end=last_page,
+                doc_meta=doc_meta,
+                routing_mode=routing_mode,
+            )
+        )
         return sections
 
     # ── Pre-section (halaman sebelum boundary pertama) → SKIP ─────────────────
@@ -557,15 +573,17 @@ def _build_sections_from_boundaries(
     pre_page_nums = [pn for pn in all_page_nums if pn < first_boundary_page]
     if pre_page_nums:
         pre_pages = [(pn, page_text_map[pn]) for pn in pre_page_nums]
-        sections.append(ParsedSection(
-            stream=None,
-            bab_label="SKIP",
-            pages=pre_pages,
-            page_start=pre_page_nums[0],
-            page_end=pre_page_nums[-1],
-            doc_meta=doc_meta,
-            routing_mode=routing_mode,
-        ))
+        sections.append(
+            ParsedSection(
+                stream=None,
+                bab_label="SKIP",
+                pages=pre_pages,
+                page_start=pre_page_nums[0],
+                page_end=pre_page_nums[-1],
+                doc_meta=doc_meta,
+                routing_mode=routing_mode,
+            )
+        )
 
     # ── Build section per boundary ─────────────────────────────────────────────
     for i, ev in enumerate(boundaries):
@@ -575,10 +593,7 @@ def _build_sections_from_boundaries(
         else:
             section_end = last_page
 
-        section_page_nums = [
-            pn for pn in all_page_nums
-            if section_start <= pn <= section_end
-        ]
+        section_page_nums = [pn for pn in all_page_nums if section_start <= pn <= section_end]
         if not section_page_nums:
             continue
 
@@ -586,15 +601,17 @@ def _build_sections_from_boundaries(
         bab_label: BabLabel = ev.bab_label
         stream = _LABEL_TO_STREAM.get(bab_label)
 
-        sections.append(ParsedSection(
-            stream=stream,  # type: ignore[arg-type]
-            bab_label=bab_label,
-            pages=section_pages,
-            page_start=section_page_nums[0],
-            page_end=section_page_nums[-1],
-            doc_meta=doc_meta,
-            routing_mode=routing_mode,
-        ))
+        sections.append(
+            ParsedSection(
+                stream=stream,  # type: ignore[arg-type]
+                bab_label=bab_label,
+                pages=section_pages,
+                page_start=section_page_nums[0],
+                page_end=section_page_nums[-1],
+                doc_meta=doc_meta,
+                routing_mode=routing_mode,
+            )
+        )
 
     return sections
 
@@ -602,6 +619,7 @@ def _build_sections_from_boundaries(
 # ═════════════════════════════════════════════════════════════════════════════
 # Metadata extraction
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _extract_judul(lines: List[str], pdf_path: Optional[Path]) -> str:
     """
@@ -725,7 +743,7 @@ def _extract_doc_metadata(
         )
 
     scan_text = "\n".join(scan_parts)
-    lines     = [ln.strip() for ln in scan_text.split("\n") if ln.strip()]
+    lines = [ln.strip() for ln in scan_text.split("\n") if ln.strip()]
 
     return DocMetadata(
         judul=_extract_judul(lines, pdf_path),
@@ -738,6 +756,7 @@ def _extract_doc_metadata(
 # ═════════════════════════════════════════════════════════════════════════════
 # Parsing via filename routing
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _parse_via_filename(
     pdf_path: Path,
@@ -753,7 +772,7 @@ def _parse_via_filename(
         return []
 
     stream, bab_label = routing_result
-    all_page_nums     = [pn for pn, _ in pages]
+    all_page_nums = [pn for pn, _ in pages]
 
     return [
         ParsedSection(
@@ -772,6 +791,7 @@ def _parse_via_filename(
 # Public API
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def detect_routing_mode(pdf_path: Union[str, Path]) -> RoutingMode:
     """
     Tentukan routing mode untuk file PDF ini tanpa membuka filenya.
@@ -780,7 +800,7 @@ def detect_routing_mode(pdf_path: Union[str, Path]) -> RoutingMode:
         "filename" jika nama file cocok dengan rule filename routing
         "regex"    jika tidak ada match → akan pakai regex parsing saat parse_pdf()
     """
-    path   = Path(pdf_path)
+    path = Path(pdf_path)
     result = _check_filename_routing(path)
     return "filename" if result is not None else "regex"
 
