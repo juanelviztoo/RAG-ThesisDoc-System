@@ -26,7 +26,7 @@ pyyaml
 
 # Hybrid retrieval (V2)
 rank-bm25>=0.2.2
-PySastrawi>=1.2.0
+PySastrawi==1.2.1
 
 # LLM providers - LangChain integrations (gunakan salah satu sesuai provider)
 langchain-groq
