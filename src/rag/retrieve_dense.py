@@ -22,6 +22,7 @@ _MAX_CANDIDATE_K = 400
 # Config helpers
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def _cfg_get(cfg: Dict[str, Any], keys: List[str], default: Any = None) -> Any:
     cur: Any = cfg
     for k in keys:
@@ -75,6 +76,7 @@ def _resolve_collection_name(cfg: Dict[str, Any], collection: str = "narasi") ->
 # Embedding + vectorstore builder (dengan caching)
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def _build_embeddings(cfg: Dict[str, Any]) -> HuggingFaceEmbeddings:
     model_name = _cfg_get(
         cfg,
@@ -107,7 +109,9 @@ def _get_vectorstore(cfg: Dict[str, Any], collection: str = "narasi") -> Chroma:
         collection : "narasi" | "sitasi"  (untuk V3.0a)
                     diabaikan untuk V1/V2 config (selalu pakai collection_name tunggal)
     """
-    persist_dir     = str(cfg["index"]["persist_dir"])
+    if (cfg.get("corpus") or {}).get("mode") == "manifest":
+        raise ValueError("Manifest retrieval requires manifest_retrieval.open_smoke()")
+    persist_dir = str(cfg["index"]["persist_dir"])
     collection_name = _resolve_collection_name(cfg, collection)
 
     # embeddings cache key params
@@ -143,6 +147,7 @@ def clear_retrieval_cache() -> None:
 # Diversity helper
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def _doc_key(n: RetrievedNode) -> str:
     """Kunci dokumen untuk diversifikasi (doc_id -> fallback source_file)."""
     d = (n.doc_id or "").strip()
@@ -169,7 +174,7 @@ def _diversify_by_doc(
     if not nodes:
         return []
 
-    top_k      = max(1, int(top_k))
+    top_k = max(1, int(top_k))
     max_per_doc = max(1, int(max_per_doc))
 
     picked: List[RetrievedNode] = []
@@ -222,6 +227,7 @@ def _diversify_by_doc(
 # V3.0a field extractor helper
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def _extract_v3_fields(
     md: Dict[str, Any],
     collection: str,
@@ -240,8 +246,8 @@ def _extract_v3_fields(
         collection : "narasi" | "sitasi" — sebagai fallback jika metadata
                     tidak punya "stream" (chunk dari V1/V2 yang di-ingest ulang tanpa field baru)
     """
-    stream    = md.get("stream")    or None   # bisa "" → None
-    bab_label = md.get("bab_label") or None   # bisa "" → None
+    stream = md.get("stream") or None  # bisa "" → None
+    bab_label = md.get("bab_label") or None  # bisa "" → None
 
     # Fallback: jika stream tidak ada di metadata tapi collection diketahui
     # (kemungkinan ingest V3.0a tapi metadata belum ter-update)
@@ -255,14 +261,15 @@ def _extract_v3_fields(
 # Public API
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def retrieve_dense(
     cfg: Dict[str, Any],
     query: str,
     *,
-    diversify:    bool                  = False,
-    max_per_doc:  int                   = 2,
-    candidate_k:  Optional[int]         = None,
-    collection:   str                   = "narasi",
+    diversify: bool = False,
+    max_per_doc: int = 2,
+    candidate_k: Optional[int] = None,
+    collection: str = "narasi",
     where_filter: Optional[Dict[str, Any]] = None,
 ) -> List[RetrievedNode]:
     """
@@ -303,7 +310,7 @@ def retrieve_dense(
         Field stream dan bab_label terisi untuk chunk V3.0a; None untuk V1/V2.
     """
     top_k = int(cfg["retrieval"]["top_k"])
-    vs    = _get_vectorstore(cfg, collection)
+    vs = _get_vectorstore(cfg, collection)
 
     # ── Hitung k untuk similarity_search ─────────────────────────────────────
     # where_filter diteruskan ke ChromaDB jika ada (V3.0b Self-Querying).
@@ -322,9 +329,7 @@ def retrieve_dense(
             query, k=_ck, **_filter_kwargs
         )
     else:
-        results = vs.similarity_search_with_score(
-            query, k=top_k, **_filter_kwargs
-        )
+        results = vs.similarity_search_with_score(query, k=top_k, **_filter_kwargs)
 
     # ── Bangun RetrievedNode ──────────────────────────────────────────────────
     nodes: List[RetrievedNode] = []
@@ -333,14 +338,14 @@ def retrieve_dense(
         stream, bab_label = _extract_v3_fields(md, collection)
         nodes.append(
             RetrievedNode(
-                doc_id      = str(md.get("doc_id", md.get("source_file", "unknown"))),
-                chunk_id    = str(md.get("chunk_id", "unknown")),
-                score       = float(score),
-                score_dense = float(score), # expose ke jalur hybrid & UI
-                text        = str(doc.page_content),
-                metadata    = md,
-                stream      = stream,
-                bab_label   = bab_label,
+                doc_id=str(md.get("doc_id", md.get("source_file", "unknown"))),
+                chunk_id=str(md.get("chunk_id", "unknown")),
+                score=float(score),
+                score_dense=float(score),  # expose ke jalur hybrid & UI
+                text=str(doc.page_content),
+                metadata=md,
+                stream=stream,
+                bab_label=bab_label,
             )
         )
 

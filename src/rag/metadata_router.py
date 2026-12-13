@@ -45,6 +45,7 @@ _MATCH_STOPWORDS: Set[str] = {
     "atau",
 }
 
+
 def _normalize_doc_key(s: str) -> str:
     t = (s or "").strip().strip('"').strip("'")
     t = t.replace("\\", "/")
@@ -302,6 +303,10 @@ def maybe_route_metadata_query(
     - intent: page_count (jumlah halaman PDF)
     """
     cfg = cfg or {}
+
+    if (cfg.get("corpus") or {}).get("mode") == "manifest":
+        raise ValueError("Manifest metadata utility requires canonical references")
+
     md_cfg = cfg.get("metadata_routing", {}) or {}
     enabled = bool(md_cfg.get("enabled", False))
     if not enabled:

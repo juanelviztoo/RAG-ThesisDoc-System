@@ -16,6 +16,7 @@ ATURAN WAJIB (tidak boleh dilanggar di versi manapun):
     - retrieve_dense.py dan modul lain TIDAK boleh memanggil Sastrawi.
     - Constraint ini berlaku tanpa pengecualian.
 """
+
 from __future__ import annotations
 
 import re
@@ -35,6 +36,7 @@ from src.rag.retrieve_dense import (
 # ═════════════════════════════════════════════════════════════════════════════
 try:
     from Sastrawi.Stemmer.StemmerFactory import StemmerFactory as _StemmerFactory
+
     _STEMMER = _StemmerFactory().create_stemmer()
     _SASTRAWI_AVAILABLE = True
 except ImportError:
@@ -61,6 +63,7 @@ _BM25_CACHE: Dict[
 # Tokenizer
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def _tokenize(text: str, *, use_sastrawi: bool) -> List[str]:
     """
     Lowercase → strip non-word chars → split → optional Sastrawi stem.
@@ -69,8 +72,8 @@ def _tokenize(text: str, *, use_sastrawi: bool) -> List[str]:
         Tidak ada modul lain yang boleh mengimpor atau memanggil Sastrawi secara langsung.
         Jalur dense retrieval TIDAK di-stemming - menjaga konteks semantik embedding.
     """
-    text   = text.lower()
-    text   = re.sub(r"[^\w\s]", " ", text)
+    text = text.lower()
+    text = re.sub(r"[^\w\s]", " ", text)
     tokens = [t for t in text.split() if t]
 
     if use_sastrawi and _SASTRAWI_AVAILABLE and _STEMMER is not None:
@@ -82,6 +85,7 @@ def _tokenize(text: str, *, use_sastrawi: bool) -> List[str]:
 # ═════════════════════════════════════════════════════════════════════════════
 # Build & cache BM25 index
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _build_bm25_index(
     cfg: Dict[str, Any],
@@ -104,15 +108,15 @@ def _build_bm25_index(
     Returns:
         (BM25Okapi, enriched_metadatas, texts)
     """
-    vs         = _get_vectorstore(cfg, collection)
-    chroma_col = vs._collection   # underlying chromadb.Collection
+    vs = _get_vectorstore(cfg, collection)
+    chroma_col = vs._collection  # underlying chromadb.Collection
 
     # "ids" TIDAK dimasukkan ke include - selalu dikembalikan otomatis oleh ChromaDB
     result = chroma_col.get(include=["documents", "metadatas"])
 
-    texts:         List[str] = result.get("documents") or []
-    raw_metadatas: List[Any] = result.get("metadatas")  or []  # List[Metadata] → List[Any]
-    chroma_ids:    List[str] = result.get("ids")         or [] # selalu ada, tidak perlu di-include
+    texts: List[str] = result.get("documents") or []
+    raw_metadatas: List[Any] = result.get("metadatas") or []  # List[Metadata] → List[Any]
+    chroma_ids: List[str] = result.get("ids") or []  # selalu ada, tidak perlu di-include
 
     if not texts:
         # Corpus kosong (collection belum di-ingest) → kembalikan index dummy agar tidak crash
@@ -123,8 +127,8 @@ def _build_bm25_index(
     tokenized_corpus = [_tokenize(t, use_sastrawi=use_sastrawi) for t in texts]
 
     # BM25 hyperparameters (dapat di-override dari config)
-    k1  = float((cfg.get("bm25") or {}).get("k1", 1.5))
-    b   = float((cfg.get("bm25") or {}).get("b",  0.75))
+    k1 = float((cfg.get("bm25") or {}).get("k1", 1.5))
+    b = float((cfg.get("bm25") or {}).get("b", 0.75))
     bm25 = BM25Okapi(tokenized_corpus, k1=k1, b=b)
 
     # ── Enrich metadata ───────────────────────────────────────────────────────
@@ -132,7 +136,7 @@ def _build_bm25_index(
     # Hal ini menjaga konsistensi chunk_id untuk audit log.
     enriched: List[Dict[str, Any]] = []
     for i, md in enumerate(raw_metadatas):
-        m: Dict[str, Any] = dict(md)   # cast Metadata → Dict[str, Any]
+        m: Dict[str, Any] = dict(md)  # cast Metadata → Dict[str, Any]
         if i < len(chroma_ids) and "chunk_id" not in m:
             m["chunk_id"] = chroma_ids[i]
         enriched.append(m)
@@ -156,9 +160,11 @@ def _get_bm25_index(
         - use_sastrawi masuk ke key karena tokenisasi corpus berbeda
         (dengan/tanpa stemming menghasilkan index yang tidak bisa dipakai silang).
     """
-    persist_dir             = str(cfg["index"]["persist_dir"])
-    resolved_collection     = _resolve_collection_name(cfg, collection)
-    cache_key               = (persist_dir, resolved_collection, str(use_sastrawi))
+    if (cfg.get("corpus") or {}).get("mode") == "manifest":
+        raise ValueError("Manifest BM25 requires a verified RetrievalSession")
+    persist_dir = str(cfg["index"]["persist_dir"])
+    resolved_collection = _resolve_collection_name(cfg, collection)
+    cache_key = (persist_dir, resolved_collection, str(use_sastrawi))
 
     if cache_key not in _BM25_CACHE:
         _BM25_CACHE[cache_key] = _build_bm25_index(
@@ -183,12 +189,13 @@ def clear_sparse_cache() -> None:
 # Public API
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def sparse_retrieve_bm25(
     cfg: Dict[str, Any],
     query: str,
     *,
-    top_k:      Optional[int] = None,
-    collection: str           = "narasi",
+    top_k: Optional[int] = None,
+    collection: str = "narasi",
 ) -> List[RetrievedNode]:
     """
     BM25 sparse retrieval + optional Sastrawi stemming.
@@ -230,9 +237,7 @@ def sparse_retrieve_bm25(
     if top_k is None:
         top_k = int(cfg["retrieval"]["top_k"])
 
-    bm25, metadatas, texts = _get_bm25_index(
-        cfg, use_sastrawi=use_sastrawi, collection=collection
-    )
+    bm25, metadatas, texts = _get_bm25_index(cfg, use_sastrawi=use_sastrawi, collection=collection)
 
     # Corpus kosong → early return (jangan crash)
     if not texts:
@@ -240,7 +245,7 @@ def sparse_retrieve_bm25(
 
     # ── Scoring ───────────────────────────────────────────────────────────────
     query_tokens = _tokenize(query, use_sastrawi=use_sastrawi)
-    raw_scores   = bm25.get_scores(query_tokens)   # ndarray, len == corpus size
+    raw_scores = bm25.get_scores(query_tokens)  # ndarray, len == corpus size
 
     # Top-k indices by BM25 score descending
     top_indices = sorted(
@@ -253,31 +258,31 @@ def sparse_retrieve_bm25(
     nodes: List[RetrievedNode] = []
     for idx in top_indices:
         raw_score = float(raw_scores[idx])
-        md        = metadatas[idx]
-        text      = texts[idx]
+        md = metadatas[idx]
+        text = texts[idx]
 
         chunk_id = str(md.get("chunk_id", f"sparse_{idx}"))
-        doc_id   = str(md.get("doc_id", md.get("source_file", "unknown")))
+        doc_id = str(md.get("doc_id", md.get("source_file", "unknown")))
 
         # ── V3.0a: stream + bab_label dari metadata chunk ────────────────────
         # Untuk chunk dari V3.0a ingest: metadata sudah punya field ini.
         # Untuk chunk dari V1/V2: tidak ada → None (backward-compat).
         # Fallback stream dari collection jika metadata tidak menyertakannya.
-        stream_val    = md.get("stream")    or None
+        stream_val = md.get("stream") or None
         bab_label_val = md.get("bab_label") or None
         if stream_val is None and collection in ("narasi", "sitasi"):
             stream_val = collection
 
         nodes.append(
             RetrievedNode(
-                chunk_id     = chunk_id,
-                doc_id       = doc_id,
-                score        = raw_score,    # score utama = BM25 raw score
-                score_sparse = raw_score,    # expose untuk RRF fusion & UI Sources
-                text         = text,
-                metadata     = md,
-                stream       = stream_val,
-                bab_label    = bab_label_val,
+                chunk_id=chunk_id,
+                doc_id=doc_id,
+                score=raw_score,  # score utama = BM25 raw score
+                score_sparse=raw_score,  # expose untuk RRF fusion & UI Sources
+                text=text,
+                metadata=md,
+                stream=stream_val,
+                bab_label=bab_label_val,
             )
         )
 

@@ -28,6 +28,7 @@ Catatan implementasi (ChromaDB where clause):
     Format 1 kondisi : {"field": {"$operator": value}}
     Format 2+ kondisi: {"$and": [{"f1": {..}}, {"f2": {..}}]}
 """
+
 from __future__ import annotations
 
 import json
@@ -58,21 +59,24 @@ _FILTER_FIELDS = ("tahun", "prodi", "penulis")
 
 # Nilai placeholder dari pdf_parser.py yang menandakan metadata tidak terdeteksi
 # → field dengan nilai ini TIDAK BOLEH masuk where clause (akan hasilkan 0 hasil)
-_UNDETECTED_VALUES = frozenset({
-    "",
-    "penulis tidak terdeteksi",
-    "judul tidak terdeteksi",
-    "tidak terdeteksi",
-    "unknown",
-    "none",
-    "n/a",
-    "-",
-})
+_UNDETECTED_VALUES = frozenset(
+    {
+        "",
+        "penulis tidak terdeteksi",
+        "judul tidak terdeteksi",
+        "tidak terdeteksi",
+        "unknown",
+        "none",
+        "n/a",
+        "-",
+    }
+)
 
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Data class — SelfQueryResult
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 @dataclass
 class SelfQueryResult:
@@ -94,6 +98,7 @@ class SelfQueryResult:
                             tidak di-log default karena bisa panjang)
         filter_fields_used : list nama field yang masuk ke where clause
     """
+
     semantic_query: str
     filters: Optional[Dict[str, Any]]
     extracted_metadata: Dict[str, Any]
@@ -140,102 +145,132 @@ _FEW_SHOT_EXAMPLES = [
     # ── Kasus 1: filter tahun saja ─────────────────────────────────────────
     {
         "query": "Cari skripsi tahun 2023 tentang CNN image classification",
-        "output": json.dumps({
-            "semantic_query": "CNN image classification",
-            "tahun": 2023,
-            "prodi": None,
-            "penulis": None,
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "CNN image classification",
+                "tahun": 2023,
+                "prodi": None,
+                "penulis": None,
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 2: filter prodi saja ─────────────────────────────────────────
     {
         "query": "Skripsi prodi Informatika yang membahas sistem informasi manajemen",
-        "output": json.dumps({
-            "semantic_query": "sistem informasi manajemen",
-            "tahun": None,
-            "prodi": "Informatika",
-            "penulis": None,
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "sistem informasi manajemen",
+                "tahun": None,
+                "prodi": "Informatika",
+                "penulis": None,
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 3: filter penulis saja ──────────────────────────────────────
     {
         "query": "Tugas akhir karya Budi Santoso tentang pengembangan aplikasi mobile",
-        "output": json.dumps({
-            "semantic_query": "pengembangan aplikasi mobile",
-            "tahun": None,
-            "prodi": None,
-            "penulis": "Budi Santoso",
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "pengembangan aplikasi mobile",
+                "tahun": None,
+                "prodi": None,
+                "penulis": "Budi Santoso",
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 4: filter kombinasi tahun + prodi ────────────────────────────
     {
         "query": "Skripsi 2022 jurusan Informatika tentang machine learning klasifikasi teks",
-        "output": json.dumps({
-            "semantic_query": "machine learning klasifikasi teks",
-            "tahun": 2022,
-            "prodi": "Informatika",
-            "penulis": None,
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "machine learning klasifikasi teks",
+                "tahun": 2022,
+                "prodi": "Informatika",
+                "penulis": None,
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 5: filter kombinasi tahun + penulis ──────────────────────────
     {
         "query": "Tugas akhir 2021 oleh Dewi Rahayu tentang IoT sensor suhu",
-        "output": json.dumps({
-            "semantic_query": "IoT sensor suhu",
-            "tahun": 2021,
-            "prodi": None,
-            "penulis": "Dewi Rahayu",
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "IoT sensor suhu",
+                "tahun": 2021,
+                "prodi": None,
+                "penulis": "Dewi Rahayu",
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 6: filter kombinasi lengkap ─────────────────────────────────
     {
         "query": "Skripsi 2023 Sains Data karya Ahmad Fauzi tentang deteksi anomali",
-        "output": json.dumps({
-            "semantic_query": "deteksi anomali",
-            "tahun": 2023,
-            "prodi": "Sains Data",
-            "penulis": "Ahmad Fauzi",
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "deteksi anomali",
+                "tahun": 2023,
+                "prodi": "Sains Data",
+                "penulis": "Ahmad Fauzi",
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 7: tidak ada metadata → semua null ───────────────────────────
     {
         "query": "Apa metode pengembangan sistem yang digunakan?",
-        "output": json.dumps({
-            "semantic_query": "metode pengembangan sistem yang digunakan",
-            "tahun": None,
-            "prodi": None,
-            "penulis": None,
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "metode pengembangan sistem yang digunakan",
+                "tahun": None,
+                "prodi": None,
+                "penulis": None,
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 8: query tahapan metodologi → tidak ada metadata ────────────
     {
         "query": "Jelaskan tahapan RAD pada sistem monitoring",
-        "output": json.dumps({
-            "semantic_query": "tahapan RAD sistem monitoring",
-            "tahun": None,
-            "prodi": None,
-            "penulis": None,
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "tahapan RAD sistem monitoring",
+                "tahun": None,
+                "prodi": None,
+                "penulis": None,
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 9: query hasil pengujian + filter tahun + prodi ─────────────
     {
         "query": "Hasil pengujian sistem e-ticketing 2023 prodi Sains Data",
-        "output": json.dumps({
-            "semantic_query": "hasil pengujian sistem e-ticketing",
-            "tahun": 2023,
-            "prodi": "Sains Data",
-            "penulis": None,
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "hasil pengujian sistem e-ticketing",
+                "tahun": 2023,
+                "prodi": "Sains Data",
+                "penulis": None,
+            },
+            ensure_ascii=False,
+        ),
     },
     # ── Kasus 10: query umum tanpa metadata ───────────────────────────────
     {
         "query": "Skripsi tentang deteksi wajah menggunakan deep learning",
-        "output": json.dumps({
-            "semantic_query": "deteksi wajah deep learning",
-            "tahun": None,
-            "prodi": None,
-            "penulis": None,
-        }, ensure_ascii=False),
+        "output": json.dumps(
+            {
+                "semantic_query": "deteksi wajah deep learning",
+                "tahun": None,
+                "prodi": None,
+                "penulis": None,
+            },
+            ensure_ascii=False,
+        ),
     },
 ]
 
@@ -264,7 +299,12 @@ def _build_few_shot_text() -> str:
 # LLM builder
 # ═════════════════════════════════════════════════════════════════════════════
 
-def _build_llm_for_self_query(cfg: Dict[str, Any]) -> Any:
+
+def _build_llm_for_self_query(
+    cfg: Dict[str, Any],
+    *,
+    strict: bool = False,
+) -> Any:
     """
     Build LLM khusus untuk self-querying.
 
@@ -277,26 +317,23 @@ def _build_llm_for_self_query(cfg: Dict[str, Any]) -> Any:
     load_dotenv()
 
     provider_raw = (
-        os.getenv("LLM_PROVIDER")
-        or (cfg.get("llm") or {}).get("provider", "groq")
-        or "groq"
+        os.getenv("LLM_PROVIDER") or (cfg.get("llm") or {}).get("provider", "groq") or "groq"
     )
     provider = str(provider_raw).strip().lower()
 
     # Ambil override dari config self_query, fallback ke nilai default ketat
     sq_cfg = cfg.get("self_query") or {}
-    temperature  = float(sq_cfg.get("llm_temperature", 0.0))
-    max_tokens   = int(sq_cfg.get("llm_max_tokens", 256))
-    timeout      = int((cfg.get("llm") or {}).get("timeout", 60))
-    max_retries  = int((cfg.get("llm") or {}).get("max_retries", 2))
+    temperature = float(sq_cfg.get("llm_temperature", 0.0))
+    max_tokens = int(sq_cfg.get("llm_max_tokens", 256))
+    timeout = int((cfg.get("llm") or {}).get("timeout", 60))
+    max_retries = int((cfg.get("llm") or {}).get("max_retries", 2))
 
     if provider == "groq":
         from langchain_groq import ChatGroq  # type: ignore
+
         api_key = os.getenv("GROQ_API_KEY")
         model = (
-            os.getenv("GROQ_MODEL")
-            or (cfg.get("llm") or {}).get("model")
-            or "llama-3.1-8b-instant"
+            os.getenv("GROQ_MODEL") or (cfg.get("llm") or {}).get("model") or "llama-3.1-8b-instant"
         )
         if not api_key:
             raise ValueError("GROQ_API_KEY belum di-set.")
@@ -310,12 +347,9 @@ def _build_llm_for_self_query(cfg: Dict[str, Any]) -> Any:
 
     if provider == "openai":
         from langchain_openai import ChatOpenAI  # type: ignore
+
         api_key = os.getenv("OPENAI_API_KEY")
-        model = (
-            os.getenv("OPENAI_MODEL")
-            or (cfg.get("llm") or {}).get("model")
-            or "gpt-4o-mini"
-        )
+        model = os.getenv("OPENAI_MODEL") or (cfg.get("llm") or {}).get("model") or "gpt-4o-mini"
         if not api_key:
             raise ValueError("OPENAI_API_KEY belum di-set.")
         try:
@@ -327,30 +361,29 @@ def _build_llm_for_self_query(cfg: Dict[str, Any]) -> Any:
                 model_kwargs={"max_tokens": max_tokens},
             )
         except TypeError:
+            if strict:
+                raise
+
             return ChatOpenAI()
 
     if provider == "ollama":
         from langchain_ollama import ChatOllama  # type: ignore
+
         base_url = os.getenv("OLLAMA_BASE_URL") or "http://localhost:11434"
-        model = (
-            os.getenv("OLLAMA_MODEL")
-            or (cfg.get("llm") or {}).get("model")
-            or "llama3"
-        )
+        model = os.getenv("OLLAMA_MODEL") or (cfg.get("llm") or {}).get("model") or "llama3"
         return ChatOllama(
             base_url=base_url,
             model=model,
             temperature=temperature,
         )
 
-    raise ValueError(
-        f"Provider tidak dikenal: {provider}. Gunakan: groq | openai | ollama"
-    )
+    raise ValueError(f"Provider tidak dikenal: {provider}. Gunakan: groq | openai | ollama")
 
 
 # ═════════════════════════════════════════════════════════════════════════════
 # JSON parsing & validasi
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def _extract_json_from_llm_output(raw: Optional[str]) -> Optional[str]:
     """
@@ -374,7 +407,7 @@ def _extract_json_from_llm_output(raw: Optional[str]) -> Optional[str]:
     # Prioritas 2: cari blok { ... } pertama
     # Gunakan greedy dari { pertama sampai } terakhir (untuk nested JSON)
     start = stripped.find("{")
-    end   = stripped.rfind("}")
+    end = stripped.rfind("}")
     if start != -1 and end != -1 and end > start:
         return stripped[start : end + 1].strip()
 
@@ -504,6 +537,7 @@ def _build_chromadb_where_clause(
 # Helper: bangun fallback result
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def _make_fallback(
     query: str,
     reason: str,
@@ -515,7 +549,7 @@ def _make_fallback(
     Dipakai di setiap titik kegagalan dalam build_self_query().
     """
     return SelfQueryResult(
-        semantic_query=query,           # selalu pakai query asli sebagai fallback
+        semantic_query=query,  # selalu pakai query asli sebagai fallback
         filters=None,
         extracted_metadata=extracted or {},
         filter_applied=False,
@@ -528,6 +562,7 @@ def _make_fallback(
 # ═════════════════════════════════════════════════════════════════════════════
 # Public API — build_self_query
 # ═════════════════════════════════════════════════════════════════════════════
+
 
 def build_self_query(cfg: Dict[str, Any], query: str) -> SelfQueryResult:
     """
@@ -555,13 +590,15 @@ def build_self_query(cfg: Dict[str, Any], query: str) -> SelfQueryResult:
     Returns:
         SelfQueryResult — selalu valid, tidak pernah None
     """
+    if (cfg.get("corpus") or {}).get("mode") == "manifest":
+        raise ValueError("Manifest self-query requires the strict metadata resolver")
     query = (query or "").strip()
     if not query:
         return _make_fallback(query, "empty_query")
 
     # ── Langkah 1: cek apakah fitur diaktifkan ─────────────────────────────────
-    sq_cfg      = cfg.get("self_query") or {}
-    enabled     = bool(sq_cfg.get("enabled", False))
+    sq_cfg = cfg.get("self_query") or {}
+    enabled = bool(sq_cfg.get("enabled", False))
     if not enabled:
         return _make_fallback(query, "self_query_disabled")
 
@@ -618,7 +655,7 @@ def build_self_query(cfg: Dict[str, Any], query: str) -> SelfQueryResult:
         ]
     )
 
-    chain   = prompt | llm | StrOutputParser()
+    chain = prompt | llm | StrOutputParser()
     llm_raw: Optional[str] = None
 
     try:
@@ -706,6 +743,7 @@ def build_self_query(cfg: Dict[str, Any], query: str) -> SelfQueryResult:
 # Public API — check_filter_has_results (graceful fallback pre-check)
 # ═════════════════════════════════════════════════════════════════════════════
 
+
 def check_filter_has_results(
     where_filter: Dict[str, Any],
     cfg: Dict[str, Any],
@@ -742,7 +780,7 @@ def check_filter_has_results(
         # (self_query.py ← app_streamlit.py ← retrieve_dense.py)
         from src.rag.retrieve_dense import _get_vectorstore  # type: ignore
 
-        vs         = _get_vectorstore(cfg, collection)
+        vs = _get_vectorstore(cfg, collection)
         chroma_col = vs._collection  # underlying chromadb.Collection
 
         # Gunakan .get() dengan where clause dan limit=1 untuk efisiensi
